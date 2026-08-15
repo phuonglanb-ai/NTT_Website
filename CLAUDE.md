@@ -3,6 +3,129 @@
 Luật cố định cho AI coding agent (Cline / Cursor / Claude Code) xuyên suốt mọi phiên.
 Áp dụng cùng bộ tài liệu trong `/docs`.
 
+> Hai phần đầu — **Tổng quan kỹ thuật** và **Cấu trúc thư mục** — là bản đồ định
+> hướng codebase cho AI. Các phần từ **Quy trình** trở đi là luật sản phẩm và an
+> toàn **bất di**: đọc kỹ trước khi lập kế hoạch, và những luật này ghi đè mọi
+> hành vi mặc định của agent.
+
+## Tổng quan kỹ thuật
+
+Website song ngữ (vi/en) giới thiệu tác phẩm của họa sĩ Nguyễn Tuấn Thịnh, kèm
+một khu quản trị nội bộ. Đây là dự án **nâng cấp tuần tự** trên baseline
+production, không phải greenfield rebuild.
+
+| Hạng mục | Công nghệ |
+|---|---|
+| Framework | **Next.js 16** — App Router, React Server Components mặc định |
+| Ngôn ngữ | **TypeScript strict** (`tsconfig.json`), React 19 |
+| Style | **Tailwind CSS v4** (qua `@tailwindcss/postcss`), token trong `app/globals.css` |
+| Song ngữ | **next-intl** — route `/[locale]`, message `messages/{vi,en}.json` |
+| Dữ liệu/Auth/Ảnh gốc | **Supabase** — Postgres (RLS deny-by-default) + Auth + Storage |
+| Xử lý ảnh | **sharp** (`lib/images/`) — resize/nén khi upload |
+| Kiểm tra dữ liệu | **zod** (`lib/validation/`) |
+| Chống spam form | **Cloudflare Turnstile** (form Liên hệ) |
+| Hosting | **Vercel** + `@vercel/analytics` |
+
+Điểm mấu chốt về kiến trúc:
+- **Toàn bộ truy cập Supabase đều ở phía máy chủ** (Server Components / Server
+  Actions), không có client trình duyệt gọi thẳng database. Anon key không phải
+  bí mật; bảo mật thật nằm ở **RLS** trong Postgres.
+- **Không có API route công khai** cho dữ liệu — trang đọc dữ liệu trực tiếp
+  trong Server Component qua lớp `lib/content/*`; ghi dữ liệu qua **Server
+  Actions** (`actions.ts`). `middleware`/`proxy.ts` chỉ lo định tuyến locale.
+- **Chưa cài test framework.** Khi CLAUDE.md yêu cầu "test", thay bằng
+  `production build` + kiểm chứng thủ công trong browser (xem phần Quy trình).
+
+### Lệnh phát triển
+
+```bash
+npm install
+cp .env.example .env.local   # điền giá trị thật (xem .env.example để biết từng biến)
+npm run dev                  # http://localhost:3000
+
+npm run build                # build production (bước "test" thay thế bắt buộc)
+npx tsc --noEmit             # type-check (strict mode)
+npm run lint                 # ESLint (eslint-config-next core-web-vitals + typescript)
+
+# Migration Supabase (xin phê duyệt trước — ghi vào database remote):
+npx supabase db push --db-url "<SUPABASE_DB_URL>"
+```
+
+Khu quản trị ở `/admin`; tài khoản cấp thủ công, không có đăng ký công khai.
+
+## Cấu trúc thư mục
+
+```
+app/
+  [locale]/            Trang công khai song ngữ (tên route bằng tiếng Việt):
+    page.tsx             trang chủ
+    tac-pham/            tác phẩm → [collection]/ (ba cõi) → [code]/ (chi tiết)
+    nhat-ky/             nhật ký (blog) → [slug]/
+    ban-be/  nghe-si/  tim-kiem/  lien-he/   (bạn bè · nghệ sĩ · tìm · liên hệ)
+    layout.tsx           NextIntlClientProvider + khung dark-first
+    loading.tsx / error.tsx / not-found.tsx  (mỗi feature có đủ 3 trạng thái)
+  admin/
+    login/               đăng nhập Supabase Auth
+    (protected)/         layout gọi requireRole('editor') để gate quyền
+      tac-pham/ nghe-si/ trien-lam/ nhat-ky/ ban-be/ lien-he/ ...
+    actions.ts           server action đăng xuất, dùng chung
+  sitemap.ts  robots.ts  globals.css   (design token + Tailwind ở globals.css)
+
+components/
+  ui/                  layout dùng lại: site-nav, site-footer, locale-switcher, motif
+  artwork/             viewer/gallery: zoom-pan-image, filter-bar, artwork-card, dual-mode-viewer
+  admin/               form quản trị (artwork-form, artist-form, journal-form, ...)
+  contact-form.tsx
+
+lib/
+  supabase/            client theo ngữ cảnh: server (RSC/action), public (đọc ẩn danh),
+                       admin (service-role, bỏ RLS — chỉ dùng khi thật cần), env (đọc biến an toàn)
+  content/             lớp đọc dữ liệu type-safe: artworks, journal, exhibitions, artist,
+                       friends, collections, search, inquiries, artwork-status
+  auth/roles.ts        ROLE_RANK + getCurrentUserRole() + requireRole()
+  validation/          schema zod cho mỗi thực thể (artwork, journal, inquiry, ...)
+  images/              process.ts (sharp) + upload.ts (Supabase Storage)
+  audit.ts  slug.ts  site.ts
+
+i18n/                  routing.ts (locales vi/en, defaultLocale vi, prefix always),
+                       request.ts, navigation.ts (Link/redirect/router nhận biết locale)
+messages/              vi.json · en.json  (mọi chuỗi UI, tra bằng useTranslations/getTranslations)
+supabase/migrations/   SQL đánh số theo timestamp — nguồn chân lý của schema + RLS + grants
+docs/                  tài liệu ràng buộc (đọc TRƯỚC khi lập kế hoạch — xem phần Quy trình)
+proxy.ts               middleware next-intl (chỉ định tuyến locale, bỏ qua /api /admin /_next)
+next.config.ts         CSP + security headers (đọc kỹ chú thích trước khi sửa)
+```
+
+## Quy ước codebase
+
+- **Ba cõi = collections.** Slug ổn định `nang` · `doi` · `hon-mang`
+  (`lib/content/collections.ts`). Không đổi slug/route đã công bố nếu chưa qua
+  impact analysis (xem mục "Cấu trúc nghệ thuật" và "Tương thích ngược").
+- **Đọc dữ liệu:** thêm/sửa hàm trong `lib/content/*`, không truy vấn Supabase
+  rải rác trong component. Component trang gọi các hàm này (đều `async`, chạy
+  trên server).
+- **Ghi dữ liệu:** dùng Server Action trong `actions.ts` cạnh route; validate
+  đầu vào bằng schema zod trong `lib/validation/` trước khi ghi; ghi `audit.ts`
+  khi thao tác quản trị cần vết.
+- **Chọn đúng Supabase client:** `server.ts` cho RSC/action theo phiên người
+  dùng (RLS áp dụng); `public.ts` cho đọc ẩn danh; `admin.ts` (service-role, bỏ
+  qua RLS) chỉ khi bắt buộc và có chủ đích. Đọc biến môi trường qua
+  `lib/supabase/env.ts` (đã có báo lỗi rõ ràng), không dùng `process.env.X!`.
+- **Phân quyền:** gate trang bằng `requireRole(minRole)`; thứ tự vai trò trong
+  `ROLE_RANK` phải khớp enum `user_role` trong migration (đồng bộ thủ công).
+- **Song ngữ:** không hard-code chuỗi UI — thêm khóa vào cả `messages/vi.json`
+  và `messages/en.json`. Dữ liệu nội dung lưu song song trường `*_vi`/`*_en`
+  (vd `titleVi`/`titleEn`, `altTextVi`/`altTextEn`).
+- **Điều hướng:** dùng `Link`/`redirect`/`useRouter` từ `i18n/navigation.ts`
+  (giữ locale), không dùng thẳng từ `next/navigation` cho link nội bộ.
+- **Alias import:** `@/*` trỏ về gốc repo (`tsconfig.json`).
+- **Schema là SQL:** thay đổi database qua migration mới trong
+  `supabase/migrations/` (backward-compatible, field mới nullable, kèm rollback
+  note) — xem mục "Tương thích ngược & rollback". Không sửa schema tùy tiện.
+- **CSP/headers** trong `next.config.ts` cố ý dùng wildcard `*.supabase.co` và
+  domain Turnstile cố định (vì `headers()` tính lúc build) — đọc chú thích
+  trước khi đụng vào.
+
 ## Quy trình
 - **Đọc toàn bộ `/docs` trước khi lập kế hoạch.** Tuân theo: `content-model.md` cho schema, `design-system.md` cho giao diện, `sitemap.md` cho route, `product-brief.md` cho phạm vi.
 - **Plan trước, Act sau.** Ở Plan Mode: đề xuất kiến trúc, liệt kê file sẽ tạo/sửa, nêu rủi ro, đưa acceptance criteria — **chưa viết code**. Chờ review mới sang Act.
